@@ -1,4 +1,6 @@
 {
-  "name": "HAI",
+  "name": "Qalam",
+  "description": "Multilingual AI assistant for natural conversation, code debugging, and code generation with local chat storage.",
   "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
