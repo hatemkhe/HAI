@@ -1,6 +1,5 @@
 {
-  "name": "Qalam",
-  "description": "Multilingual AI assistant for natural conversation, code debugging, and code generation with local chat storage.",
+  "name": "HAI",
+  "description": "AI model | Created by : Khemamssa Hatem",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

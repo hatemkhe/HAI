@@ -1,1 +1,2 @@
-Created by : Khemamssa Hatem
+Creatd by : Hatem Khemamssa
+Gemini API key

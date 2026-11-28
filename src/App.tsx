@@ -308,12 +308,12 @@ export default function App() {
       });
 
       if (!response.ok) {
-        let errMessage = t.genericError;
+        let errMessage = `${t.genericError} (HTTP ${response.status})`;
         try {
           const data = (await response.json()) as { error?: string };
           if (data?.error) errMessage = data.error;
         } catch {
-          // fallback
+          // fallback includes HTTP status
         }
         markError(errMessage);
         return;
