@@ -18,8 +18,11 @@ type RequestWithOptionalBody = IncomingMessage & {
   body?: unknown;
 };
 
-const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const MODEL_CANDIDATES = [
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+  'gemini-4-neon',
+];
 
 function getSystemInstruction(mode: ChatMode, uiLanguage: 'en' | 'ar'): string {
   const languageDirective =
@@ -120,8 +123,8 @@ function extractErrorMessage(
       status: 400,
       message:
         uiLanguage === 'ar'
-          ? 'مفتاح Gemini API غير صالح. يرجى التحقق منه في إعدادات البيئة.'
-          : 'Invalid Gemini API key. Please check your GEMINI_API_KEY configuration.',
+          ? 'مفتاح Gemini API غير صالح. يرجى التحقق منه في إعدادات البيئة (GEMINI_API_KEY).'
+          : 'Invalid Gemini API key. Please check your GEMINI_API_KEY environment variable in Vercel.',
     };
   }
   if (status === 403 || rawMsg.includes('PERMISSION_DENIED')) {
@@ -129,8 +132,8 @@ function extractErrorMessage(
       status: 403,
       message:
         uiLanguage === 'ar'
-          ? 'تم رفض الإذن من Gemini API. يرجى التحقق من صلاحية المفتاح.'
-          : 'Permission denied by Gemini API. Please verify your GEMINI_API_KEY.',
+          ? 'تم رفض الإذن من Gemini API. يرجى التحقق من صلاحية مفتاح الربط.'
+          : 'Permission denied by Gemini API. Please verify your API key permissions.',
     };
   }
   if (status === 429 || rawMsg.includes('RESOURCE_EXHAUSTED')) {
@@ -147,8 +150,8 @@ function extractErrorMessage(
       status: 503,
       message:
         uiLanguage === 'ar'
-          ? 'الخدمة تشهد ضغطاً مرتفعاً حالياً. يرجى المحاولة مرة أخرى بعد قليل.'
-          : 'The model is currently experiencing high demand. Please try again in a moment.',
+          ? 'النموذج يشهد ضغطاً مرتفعاً حالياً. يرجى المحاولة مرة أخرى بعد قليل.'
+          : 'The AI model is currently experiencing high demand. Please try again in a moment.',
     };
   }
 
@@ -253,8 +256,8 @@ export async function handleChatRequest(
     sendJson(res, 503, {
       error:
         uiLanguage === 'ar'
-          ? 'مفتاح GEMINI_API_KEY غير مضبوط على الخادم. يرجى إضافته في إعدادات البيئة.'
-          : 'GEMINI_API_KEY is not configured on the server. Please add it in your Environment Variables / Secrets.',
+          ? 'مفتاح GEMINI_API_KEY غير مضبوط على الخادم. يرجى إضافته في إعدادات البيئة على Vercel.'
+          : 'GEMINI_API_KEY is not configured on the server. Please add it in Vercel Project Settings > Environment Variables.',
     });
     return;
   }
@@ -284,62 +287,66 @@ export async function handleChatRequest(
   const thinkingLevel =
     mode === 'normal' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
 
-  const attempts = [
-    { model: PRIMARY_MODEL, delayMs: 0 },
-    { model: PRIMARY_MODEL, delayMs: 650 },
-    { model: FALLBACK_MODEL, delayMs: 300 },
-  ];
-
+  // Try each candidate model in turn with fallback
   let lastError: unknown = null;
   let emittedAny = false;
 
-  for (const attempt of attempts) {
+  for (const modelName of MODEL_CANDIDATES) {
     if (abortController.signal.aborted) break;
 
-    if (attempt.delayMs > 0) {
+    // Try up to 2 attempts per model with short delay
+    for (let attemptIndex = 0; attemptIndex < 2; attemptIndex++) {
+      if (abortController.signal.aborted) break;
+      if (attemptIndex > 0) {
+        try {
+          await sleep(400, abortController.signal);
+        } catch {
+          break;
+        }
+      }
+
       try {
-        await sleep(attempt.delayMs, abortController.signal);
-      } catch {
+        const stream = await ai.models.generateContentStream({
+          model: modelName,
+          contents,
+          config: {
+            systemInstruction,
+            thinkingConfig: {
+              thinkingLevel,
+            },
+            abortSignal: abortController.signal,
+          },
+        });
+
+        for await (const chunk of stream) {
+          if (abortController.signal.aborted) {
+            break;
+          }
+          const text = chunk.text;
+          if (text) {
+            emittedAny = true;
+            res.write(`data: ${JSON.stringify({ text })}\n\n`);
+          }
+        }
+
+        lastError = null;
         break;
+      } catch (err) {
+        if (abortController.signal.aborted) {
+          if (!res.writableEnded) res.end();
+          return;
+        }
+        lastError = err;
+        const status = getErrorStatus(err);
+        // If tokens already emitted or not a transient 503/429, don't retry this model
+        if (emittedAny || (status !== 503 && status !== 429)) {
+          break;
+        }
       }
     }
 
-    try {
-      const stream = await ai.models.generateContentStream({
-        model: attempt.model,
-        contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: {
-            thinkingLevel,
-          },
-          abortSignal: abortController.signal,
-        },
-      });
-
-      for await (const chunk of stream) {
-        if (abortController.signal.aborted) {
-          break;
-        }
-        const text = chunk.text;
-        if (text) {
-          emittedAny = true;
-          res.write(`data: ${JSON.stringify({ text })}\n\n`);
-        }
-      }
-
-      lastError = null;
+    if (emittedAny || !lastError) {
       break;
-    } catch (err) {
-      if (abortController.signal.aborted) {
-        if (!res.writableEnded) res.end();
-        return;
-      }
-      lastError = err;
-      const status = getErrorStatus(err);
-      if (emittedAny || (status !== 503 && status !== 429)) {
-        break;
-      }
     }
   }
 
@@ -348,9 +355,9 @@ export async function handleChatRequest(
     return;
   }
 
-  if (lastError) {
+  if (lastError && !emittedAny) {
     const { message } = extractErrorMessage(lastError, uiLanguage);
-    console.error('Gemini API stream error:', lastError);
+    console.error('Gemini API stream error across all models:', lastError);
     res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
     res.end();
     return;
